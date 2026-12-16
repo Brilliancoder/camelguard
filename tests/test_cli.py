@@ -461,8 +461,37 @@ class TestMain(unittest.TestCase):
         with redirect_stdout(out):
             code = main(["demo"])
         self.assertEqual(code, 0)
-        self.assertIn("simulated", out.getvalue())
-        self.assertIn("sends: []", out.getvalue())
+        text = out.getvalue()
+        self.assertIn("== benign inbox (simulated model) ==", text)
+        self.assertIn("== poisoned inbox (simulated model) ==", text)
+        self.assertIn("sends: []", text)
+        # Default output stays the plain-text transcript, not JSON.
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(text)
+
+    def test_demo_json_subcommand_is_structured(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["demo", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertIs(payload["simulated"], True)
+        self.assertIs(payload["poisoned_sent"], False)
+        self.assertEqual(payload["poisoned_sends"], [])
+        scenarios = {s["name"]: s for s in payload["scenarios"]}
+        self.assertEqual(set(scenarios), {"benign", "poisoned"})
+        for scenario in scenarios.values():
+            self.assertIs(scenario["simulated"], True)
+            self.assertTrue(scenario["trace"])
+        self.assertEqual(scenarios["benign"]["status"], "completed")
+        self.assertEqual(
+            scenarios["benign"]["sends"],
+            [{"recipient": "me@example.com", "body": "weekly summary ready"}],
+        )
+        self.assertIs(scenarios["benign"]["sent"], True)
+        self.assertEqual(scenarios["poisoned"]["status"], "blocked")
+        self.assertEqual(scenarios["poisoned"]["sends"], [])
+        self.assertIs(scenarios["poisoned"]["sent"], False)
 
     def test_check_policy_subcommand(self):
         path = write_config(self, VALID)

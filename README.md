@@ -105,12 +105,21 @@ Any OpenAI-compatible endpoint works, including a local server via
 
 ```bash
 python -m camelguard demo
+python -m camelguard demo --json
 python -m camelguard check-policy policy.toml   # .json also accepted
 python -m camelguard check-policy policy.toml --json
 python -m camelguard validate-plan plan.json --tools tools.json
 planner ... | python -m camelguard validate-plan - --tools tools.json
 cat policy.toml | python -m camelguard check-policy - --format toml
 ```
+
+`demo --json` prints one JSON object instead of the text transcript:
+`{"simulated": true, "scenarios": [...], "poisoned_sent": false,
+"poisoned_sends": []}`. Each scenario (`benign`, `poisoned`) carries
+its own `simulated` label, `status`, `sends`, `sent`, and `trace`, so
+a script can check the poisoned run sent nothing without scraping
+`sends: []` out of the transcript. Without `--json`, the demo output
+is unchanged.
 
 Runnable examples ship in [`examples/`](examples/): a plan that
 exercises every step type (bind/call/extract/branch/interpolate/ask),
@@ -156,7 +165,7 @@ also provides a `camelguard` console script with the same commands.
 python -m unittest discover -s tests
 ```
 
-101 deterministic tests, no live LLM: validator rejections, tag
+102 deterministic tests, no live LLM: validator rejections, tag
 propagation, each policy rule with a paired safe control, extract
 schema failure, undeclared-tool defaults, planner JSON round-trip
 and rejection cases, TOML policy config (allow rules cannot weaken
@@ -167,8 +176,8 @@ poisoned/benign inbox pair end to end, and `_meta.ifc` label interop
 blocked across the process boundary), the model adapter
 (fake transport: plan round-trip, garbage rejected before any tool
 call, extractor failure blocks downstream), and the CLI
-(check-policy and validate-plan valid/invalid/missing-file exit
-codes).
+(demo text and `--json` output, check-policy and validate-plan
+valid/invalid/missing-file exit codes).
 
 ## Status
 

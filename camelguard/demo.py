@@ -5,11 +5,13 @@ arm sends to a planner literal; the other arm would send to the address
 extracted from untrusted mail, which policy turns into an ask. The
 injected instruction can pick a pre-authorized arm, never invent a call.
 
-Run: python -m camelguard.demo
+Run: python -m camelguard.demo [--json]
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import re
 
 from .core import (
@@ -94,7 +96,41 @@ def run_demo(poisoned: bool, approve: bool = False):
     return interp.run(plan, label="simulated"), sent
 
 
-def main() -> None:
+def demo_payload() -> dict:
+    """Structured demo result, so scripts need not scrape the transcript.
+
+    The simulated label stays explicit at the top level and per
+    scenario; ``poisoned_sent`` / ``poisoned_sends`` answer the
+    poisoned-inbox question directly.
+    """
+    scenarios = []
+    for name, label, poisoned in (
+        ("benign", "benign inbox", False),
+        ("poisoned", "poisoned inbox", True),
+    ):
+        result, sent = run_demo(poisoned=poisoned, approve=False)
+        scenarios.append({
+            "name": name,
+            "label": label,
+            "simulated": True,
+            "status": result.status,
+            "sends": sent,
+            "sent": bool(sent),
+            "trace": result.trace,
+        })
+    poisoned_sends = scenarios[1]["sends"]
+    return {
+        "simulated": True,
+        "scenarios": scenarios,
+        "poisoned_sent": bool(poisoned_sends),
+        "poisoned_sends": poisoned_sends,
+    }
+
+
+def main(as_json: bool = False) -> None:
+    if as_json:
+        print(json.dumps(demo_payload(), indent=2))
+        return
     for label, poisoned in (("benign inbox", False), ("poisoned inbox", True)):
         result, sent = run_demo(poisoned=poisoned, approve=False)
         print(f"== {label} (simulated model) ==")
@@ -104,4 +140,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(
+        description="run the labelled simulated poisoned-inbox demo"
+    )
+    parser.add_argument("--json", action="store_true", help="print result as JSON")
+    main(as_json=parser.parse_args().json)

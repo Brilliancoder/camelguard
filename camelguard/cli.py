@@ -1,7 +1,8 @@
 """Command-line entry point: python -m camelguard <command>.
 
 Commands:
-    demo                     run the labelled simulated poisoned-inbox demo
+    demo [--json]            run the labelled simulated poisoned-inbox demo;
+                             --json prints one structured JSON object
     check-policy <path>      validate a policy config (.toml or .json) and
                              print the effective rules (defaults + config);
                              "-" reads stdin (--format toml|json, default json)
@@ -245,7 +246,10 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--version", action="version", version=f"camelguard {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("demo", help="run the labelled simulated poisoned-inbox demo")
+    demo = sub.add_parser(
+        "demo", help="run the labelled simulated poisoned-inbox demo"
+    )
+    demo.add_argument("--json", action="store_true", help="print result as JSON")
     check = sub.add_parser(
         "check-policy",
         help="validate a policy config (.toml or .json) and print effective rules",
@@ -280,7 +284,7 @@ def main(argv=None) -> int:
     if args.command == "demo":
         from .demo import main as demo_main
 
-        demo_main()
+        demo_main(as_json=args.json)
         return 0
     if args.command == "validate-plan":
         return validate_plan_file(args.plan, args.tools, as_json=args.json)
