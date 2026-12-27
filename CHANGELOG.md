@@ -3,7 +3,7 @@
 All notable changes to camelguard. Format follows Keep a Changelog;
 versions follow semver over the public API in `camelguard/__init__.py`.
 
-## [Unreleased]
+## [0.10.24] - 2026-12-26
 
 ### Fixed
 - Plan validation now rejects interpolate templates containing stray or
