@@ -3,6 +3,15 @@
 All notable changes to camelguard. Format follows Keep a Changelog;
 versions follow semver over the public API in `camelguard/__init__.py`.
 
+## [Unreleased]
+
+### Fixed
+- Plan validation now rejects extract schema field names containing `.`
+  with exit 2 naming the step and field in both text and `--json`
+  modes, because `<step>.<field>` bindings would otherwise be
+  ambiguous. Ordinary field names, internal spaces, and `step.field`
+  references remain valid. Closes #56.
+
 ## [0.10.24] - 2026-12-26
 
 ### Fixed
