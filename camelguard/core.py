@@ -263,6 +263,11 @@ def validate_plan(plan: list, tools: dict) -> None:
                             f"extract schema field name {fname!r} must "
                             f"not have surrounding whitespace"
                         )
+                    if "." in fname:
+                        raise PlanError(
+                            f"extract step {step.name!r} schema field name "
+                            f"{fname!r} must not contain '.'"
+                        )
                 bind(step.name)
                 for fname in step.schema:
                     bind(f"{step.name}.{fname}")

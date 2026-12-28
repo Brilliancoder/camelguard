@@ -786,6 +786,37 @@ class TestValidatePlan(unittest.TestCase):
                 self.assertIn("interpolate step 'body'", payload["error"])
                 self.assertIn("brace", payload["error"])
 
+    def test_extract_field_name_with_dot_exit_2_text_json_and_controls(self):
+        bad_plan = [
+            {"type": "bind", "name": "src", "literal": "raw"},
+            {"type": "extract", "name": "e", "source": "src",
+             "schema": {"a.b": "str"}},
+        ]
+        code, out, err = self.run_validate(bad_plan, ["read_inbox"])
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("extract step 'e'", err)
+        self.assertIn("'a.b'", err)
+
+        code, out, err = self.run_validate(bad_plan, ["read_inbox"], as_json=True)
+        self.assertEqual(code, 2)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertIs(payload["valid"], False)
+        self.assertIn("extract step 'e'", payload["error"])
+        self.assertIn("'a.b'", payload["error"])
+
+        # Controls: ordinary field name, internal space, and step.field reference.
+        good_plan = [
+            {"type": "bind", "name": "src", "literal": "raw"},
+            {"type": "extract", "name": "e", "source": "src",
+             "schema": {"sender": "str", "first name": "str"}},
+            {"type": "interpolate", "name": "body",
+             "template": "Hi {e.sender}", "inputs": ["e.sender"]},
+        ]
+        code, _, err = self.run_validate(good_plan, ["read_inbox"])
+        self.assertEqual(code, 0, err)
+
         # Controls: valid placeholders (single and repeated) and plain text pass.
         for template, inputs in (
             ("hi {q}", ["q"]),
