@@ -308,11 +308,6 @@ class ValidatorTests(unittest.TestCase):
                 CallStep(name="msg", tool="read_inbox"),
                 ExtractStep(name="msg", source_name="msg", schema={"s": "str"}),
             ], "msg"),
-            ("extract_field", [
-                CallStep(name="msg", tool="read_inbox"),
-                BindLiteral("e.s", Literal("trusted")),
-                ExtractStep(name="e", source_name="msg", schema={"s": "str"}),
-            ], "e.s"),
             ("interpolate", [
                 BindLiteral("body", Literal("ok")),
                 InterpolateStep(name="body", template="{body}", inputs=("body",)),
@@ -342,6 +337,21 @@ class ValidatorTests(unittest.TestCase):
         for label, plan, dup_name in cases:
             with self.subTest(label=label):
                 with self.assertRaisesRegex(PlanError, f"duplicate binding name: {dup_name!r}"):
+                    Interpreter({"read_inbox": tool}).run(plan)
+        self.assertEqual(calls, [])
+
+    def test_dotted_step_names_rejected(self):
+        # "a.b" would read as step "a" field "b"; "e.x" would bind "e.x.sender".
+        tool, calls = counting_tool(output="text")
+        for label, plan in (
+            ("bind", [BindLiteral("a.b", Literal("x"))]),
+            ("extract", [
+                CallStep(name="msg", tool="read_inbox"),
+                ExtractStep(name="e.x", source_name="msg", schema={"sender": "str"}),
+            ]),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(PlanError, "must not contain '.'"):
                     Interpreter({"read_inbox": tool}).run(plan)
         self.assertEqual(calls, [])
 

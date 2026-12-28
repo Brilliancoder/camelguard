@@ -209,7 +209,9 @@ name). A stray or unbalanced `{` or `}` outside a well-formed
 `hi {q}}`) is rejected with exit 2 naming the step and brace error.
 An extract schema field name containing `.` is rejected with exit 2
 naming the step and field, because `<step>.<field>` would collide with
-nested binding references. `--json` prints `{"valid": true, "steps": N, "tools":
+nested binding references. A step or binding name containing `.` is
+rejected the same way, because `a.b` would read as step `a` field `b`.
+`--json` prints `{"valid": true, "steps": N, "tools":
 [...]}` on success and `{"valid": false, "error": "<message>"}` on
 stdout for an invalid plan or tool set (same for `check-policy`:
 invalid or weakening policy), so a CI step piping input in can

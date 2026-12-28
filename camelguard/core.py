@@ -194,8 +194,17 @@ def validate_plan(plan: list, tools: dict) -> None:
                     f"whitespace"
                 )
 
-        def bind(name) -> None:
+        def bind(name, field: bool = False) -> None:
             check_binding_name(name)
+            # A step name with "." is indistinguishable from step "a"
+            # field "b" (and an extract step "e.x" would bind
+            # "e.x.sender", read as step "e" field "x.sender"). Only the
+            # generated "<step>.<field>" bindings may contain one.
+            if not field and "." in name:
+                raise PlanError(
+                    f"binding name {name!r} must not contain '.' "
+                    f"(it would collide with a <step>.<field> reference)"
+                )
             if name in bound:
                 raise PlanError(f"duplicate binding name: {name!r}")
             bound.add(name)
@@ -270,7 +279,7 @@ def validate_plan(plan: list, tools: dict) -> None:
                         )
                 bind(step.name)
                 for fname in step.schema:
-                    bind(f"{step.name}.{fname}")
+                    bind(f"{step.name}.{fname}", field=True)
             elif isinstance(step, InterpolateStep):
                 if not isinstance(step.template, str) or not step.template.strip():
                     raise PlanError(

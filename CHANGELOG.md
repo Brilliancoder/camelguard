@@ -3,6 +3,15 @@
 All notable changes to camelguard. Format follows Keep a Changelog;
 versions follow semver over the public API in `camelguard/__init__.py`.
 
+## [Unreleased]
+
+### Fixed
+- Plan validation now rejects step and binding names containing `.`
+  (a `bind` named `a.b`, an `extract` step named `e.x`) with exit 2
+  naming the offending name in both text and `--json` modes, because
+  they are indistinguishable from `<step>.<field>` bindings. Ordinary
+  names and `step.field` references remain valid. Closes #58.
+
 ## [0.10.25] - 2026-12-27
 
 ### Fixed

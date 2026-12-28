@@ -786,6 +786,41 @@ class TestValidatePlan(unittest.TestCase):
                 self.assertIn("interpolate step 'body'", payload["error"])
                 self.assertIn("brace", payload["error"])
 
+    def test_step_name_with_dot_exit_2_text_json_and_controls(self):
+        bad_plans = (
+            ("a.b", [{"type": "bind", "name": "a.b", "literal": "x"}]),
+            ("e.x", [
+                {"type": "bind", "name": "src", "literal": "raw"},
+                {"type": "extract", "name": "e.x", "source": "src",
+                 "schema": {"sender": "str"}},
+            ]),
+        )
+        for name, plan in bad_plans:
+            with self.subTest(name=name):
+                code, out, err = self.run_validate(plan, ["read_inbox"])
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn(repr(name), err)
+                self.assertIn("'.'", err)
+
+                code, out, err = self.run_validate(plan, ["read_inbox"], as_json=True)
+                self.assertEqual(code, 2)
+                self.assertEqual(err, "")
+                payload = json.loads(out)
+                self.assertIs(payload["valid"], False)
+                self.assertIn(repr(name), payload["error"])
+
+        # Control: ordinary step names and step.field references stay valid.
+        good_plan = [
+            {"type": "bind", "name": "src", "literal": "raw"},
+            {"type": "extract", "name": "e", "source": "src",
+             "schema": {"sender": "str"}},
+            {"type": "interpolate", "name": "body",
+             "template": "Hi {e.sender}", "inputs": ["e.sender"]},
+        ]
+        code, _, err = self.run_validate(good_plan, ["read_inbox"])
+        self.assertEqual(code, 0, err)
+
     def test_extract_field_name_with_dot_exit_2_text_json_and_controls(self):
         bad_plan = [
             {"type": "bind", "name": "src", "literal": "raw"},
