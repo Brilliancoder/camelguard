@@ -3,7 +3,7 @@
 All notable changes to camelguard. Format follows Keep a Changelog;
 versions follow semver over the public API in `camelguard/__init__.py`.
 
-## [Unreleased]
+## [0.10.26] - 2026-12-28
 
 ### Fixed
 - Plan validation now rejects step and binding names containing `.`
