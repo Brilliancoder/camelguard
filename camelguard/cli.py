@@ -1,7 +1,8 @@
 """Command-line entry point: python -m camelguard <command>.
 
 Commands:
-    demo                     run the labelled simulated poisoned-inbox demo
+    demo [--json]            run the labelled simulated poisoned-inbox demo;
+                             --json prints one structured JSON object
     check-policy <path>      validate a policy config (.toml or .json) and
                              print the effective rules (defaults + config);
                              "-" reads stdin (--format toml|json, default json)
@@ -109,7 +110,12 @@ def check_policy(path: str, as_json: bool = False, fmt: str = None) -> int:
     try:
         if fmt == "json":
             try:
-                config = json.loads(text)
+                config = json.loads(
+                    text,
+                    object_pairs_hook=lambda pairs: (
+                        _object_without_duplicate_keys(pairs, PolicyConfigError)
+                    ),
+                )
             except json.JSONDecodeError as exc:
                 raise PolicyConfigError(f"invalid JSON: {exc}") from exc
             policy = load_policy_dict(config)
@@ -147,13 +153,32 @@ def check_policy(path: str, as_json: bool = False, fmt: str = None) -> int:
     return 0
 
 
+def _object_without_duplicate_keys(pairs, error=PlanError):
+    """Build a JSON object, rejecting repeated keys.
+
+    ``json.loads`` otherwise keeps only the last value, so a tools
+    map naming the same tool twice (or a plan step repeating a
+    field, or a policy config repeating ``rule``) would silently
+    drop the earlier entry -- the same ambiguity duplicate tool
+    names in a list are rejected for.
+    """
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise error(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
 def _read_json(path: str, label: str, as_json: bool = False):
     """Return (data, exit_code); exit_code is None on success."""
     text, code = _read_text(path)
     if code is not None:
         return None, code
     try:
-        return json.loads(text), None
+        return json.loads(text, object_pairs_hook=_object_without_duplicate_keys), None
+    except PlanError as exc:
+        return None, _fail(as_json, f"invalid {label}: {exc}")
     except json.JSONDecodeError as exc:
         return None, _fail(as_json, f"invalid {label}: invalid JSON: {exc}")
 
@@ -174,20 +199,33 @@ def _tool_names(data) -> set:
         names = set()
         for entry in data:
             if isinstance(entry, str):
-                names.add(entry)
+                name = entry
             elif isinstance(entry, dict) and isinstance(entry.get("name"), str):
-                names.add(entry["name"])
+                name = entry["name"]
             else:
                 raise PlanError(
                     "tools list entries must be names or {\"name\": ...} objects"
                 )
+            # A repeated name is ambiguous (which schema/handler
+            # wins?), so reject it like duplicate policy rule ids
+            # instead of silently deduping.
+            if name in names:
+                raise PlanError(f"duplicate tool name: {name}")
+            names.add(name)
     else:
         raise PlanError(
             "tools must be a list of names, {\"tools\": [...]}, "
             "or an object mapping tool name -> schema"
         )
-    if not all(isinstance(n, str) and n for n in names):
-        raise PlanError("tool names must be non-empty strings")
+    for name in sorted(names):
+        if not isinstance(name, str) or not name.strip():
+            raise PlanError("tool names must be non-empty strings")
+        # Matching is exact, so a padded name can never match a plan
+        # step; reject it here instead of failing later as unknown.
+        if name != name.strip():
+            raise PlanError(
+                f"tool name {name!r} must not have surrounding whitespace"
+            )
     return names
 
 
@@ -245,7 +283,15 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--version", action="version", version=f"camelguard {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("demo", help="run the labelled simulated poisoned-inbox demo")
+    demo = sub.add_parser(
+        "demo", help="run the labelled simulated poisoned-inbox demo"
+    )
+    demo.add_argument("--json", action="store_true", help="print result as JSON")
+    demo.add_argument(
+        "--approve",
+        action="store_true",
+        help="approve at the ask step, showing the approved path",
+    )
     check = sub.add_parser(
         "check-policy",
         help="validate a policy config (.toml or .json) and print effective rules",
@@ -280,7 +326,7 @@ def main(argv=None) -> int:
     if args.command == "demo":
         from .demo import main as demo_main
 
-        demo_main()
+        demo_main(as_json=args.json, approve=args.approve)
         return 0
     if args.command == "validate-plan":
         return validate_plan_file(args.plan, args.tools, as_json=args.json)

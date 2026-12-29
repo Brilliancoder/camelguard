@@ -149,6 +149,11 @@ SCHEMA_TYPES = {"str", "int", "bool"}
 
 
 def validate_plan(plan: list, tools: dict) -> None:
+    if not plan:
+        # An empty plan is a planner bug, not a no-op success: the
+        # pre-execution gate should say so instead of passing silently.
+        raise PlanError("plan has no steps")
+
     def walk(steps, bound: set) -> set:
         bound = set(bound)
 
@@ -156,46 +161,237 @@ def validate_plan(plan: list, tools: dict) -> None:
             if name not in bound:
                 raise PlanError(f"unbound name: {name}")
 
+        def need_ref(name, what: str) -> None:
+            # Binding names can never be empty or padded (see
+            # check_binding_name), so such a reference can only be a
+            # typo. Say so instead of reporting a confusing
+            # "unbound name:  q ". Internal spaces stay part of the name.
+            if not isinstance(name, str) or not name.strip():
+                raise PlanError(
+                    f"{what} must be a non-empty, non-whitespace string, "
+                    f"got {name!r}"
+                )
+            if name != name.strip():
+                raise PlanError(
+                    f"{what} {name!r} must not have surrounding whitespace"
+                )
+            need(name)
+
+        def check_binding_name(name) -> None:
+            # Matching is exact, so a padded name only works if every
+            # reference repeats the padding; one unpadded reference then
+            # fails as "unbound", which reads like a missing binding
+            # rather than a typo. Reject up front, like tool names and
+            # policy rule ids. Internal spaces stay part of the name.
+            if not isinstance(name, str) or not name.strip():
+                raise PlanError(
+                    f"binding name must be a non-empty, non-whitespace "
+                    f"string, got {name!r}"
+                )
+            if name != name.strip():
+                raise PlanError(
+                    f"binding name {name!r} must not have surrounding "
+                    f"whitespace"
+                )
+
+        def bind(name, field: bool = False) -> None:
+            check_binding_name(name)
+            # A step name with "." is indistinguishable from step "a"
+            # field "b" (and an extract step "e.x" would bind
+            # "e.x.sender", read as step "e" field "x.sender"). Only the
+            # generated "<step>.<field>" bindings may contain one.
+            if not field and "." in name:
+                raise PlanError(
+                    f"binding name {name!r} must not contain '.' "
+                    f"(it would collide with a <step>.<field> reference)"
+                )
+            if name in bound:
+                raise PlanError(f"duplicate binding name: {name!r}")
+            bound.add(name)
+
         for step in steps:
             if isinstance(step, BindLiteral):
-                bound.add(step.name)
+                bind(step.name)
             elif isinstance(step, CallStep):
+                # Matching is exact, so a whitespace-only or padded tool
+                # name can never match a declared tool; reject it naming
+                # the whitespace problem instead of reporting unknown.
+                if not isinstance(step.tool, str) or not step.tool.strip():
+                    raise PlanError(
+                        f"tool name must be a non-empty, non-whitespace "
+                        f"string, got {step.tool!r}"
+                    )
+                if step.tool != step.tool.strip():
+                    raise PlanError(
+                        f"tool name {step.tool!r} must not have surrounding "
+                        f"whitespace"
+                    )
                 if step.tool not in tools:
                     raise PlanError(f"unknown tool: {step.tool}")
-                for ref in step.args.values():
+                for arg_name in step.args:
+                    # Argument names are matched exactly by the tool
+                    # handler, so a padded name is passed through as-is
+                    # and either ignored or fails at execution time,
+                    # after validation said the plan was fine.
+                    if not isinstance(arg_name, str) or not arg_name.strip():
+                        raise PlanError(
+                            f"call argument name must be a non-empty, "
+                            f"non-whitespace string, got {arg_name!r}"
+                        )
+                    if arg_name != arg_name.strip():
+                        raise PlanError(
+                            f"call argument name {arg_name!r} must not "
+                            f"have surrounding whitespace"
+                        )
+                for arg_name, ref in step.args.items():
                     if isinstance(ref, str):
-                        need(ref)
+                        need_ref(ref, f"call {step.name}.{arg_name} reference")
                     elif not isinstance(ref, Literal):
                         raise PlanError(f"bad arg reference: {ref!r}")
-                bound.add(step.name)
+                bind(step.name)
             elif isinstance(step, ExtractStep):
-                need(step.source_name)
+                need_ref(step.source_name, f"extract {step.name} source")
                 if not step.schema:
                     raise PlanError("extract requires a schema")
                 unknown = set(step.schema.values()) - SCHEMA_TYPES
                 if unknown:
                     raise PlanError(f"unknown schema type: {sorted(unknown)}")
-                bound.add(step.name)
                 for fname in step.schema:
-                    bound.add(f"{step.name}.{fname}")
+                    # Field names become "<step>.<field>" bindings, so
+                    # the same exact-matching trap applies: a padded
+                    # field only binds under the padded name and the
+                    # natural reference fails as unbound.
+                    if not isinstance(fname, str) or not fname.strip():
+                        raise PlanError(
+                            f"extract schema field name must be a "
+                            f"non-empty, non-whitespace string, "
+                            f"got {fname!r}"
+                        )
+                    if fname != fname.strip():
+                        raise PlanError(
+                            f"extract schema field name {fname!r} must "
+                            f"not have surrounding whitespace"
+                        )
+                    if "." in fname:
+                        raise PlanError(
+                            f"extract step {step.name!r} schema field name "
+                            f"{fname!r} must not contain '.'"
+                        )
+                bind(step.name)
+                for fname in step.schema:
+                    bind(f"{step.name}.{fname}", field=True)
             elif isinstance(step, InterpolateStep):
+                if not isinstance(step.template, str) or not step.template.strip():
+                    raise PlanError(
+                        f"interpolate step {step.name!r} template must be a "
+                        f"non-empty, non-whitespace string, got {step.template!r}"
+                    )
+                seen_inputs: set[str] = set()
+                dup_inputs: set[str] = set()
                 for name in step.inputs:
-                    need(name)
-                placeholders = set(re.findall(r"\{([^{}]+)\}", step.template))
+                    if name in seen_inputs:
+                        dup_inputs.add(name)
+                    seen_inputs.add(name)
+                if dup_inputs:
+                    raise PlanError(
+                        f"interpolate step {step.name!r} has duplicate "
+                        f"input(s): {sorted(dup_inputs)}"
+                    )
+                for name in step.inputs:
+                    need_ref(name, f"interpolate {step.name} input")
+                leftover = re.sub(r"\{[^{}]*\}", "", step.template)
+                if "{" in leftover or "}" in leftover:
+                    raise PlanError(
+                        f"interpolate step {step.name!r} template has stray "
+                        f"or unbalanced brace(s): {step.template!r}"
+                    )
+                placeholders = set(re.findall(r"\{([^{}]*)\}", step.template))
+                for placeholder in sorted(placeholders):
+                    # Binding names can never be empty or padded, so
+                    # such a placeholder can never match an input:
+                    # name the whitespace problem instead of reporting
+                    # it as undeclared. An empty {} placeholder was
+                    # previously not even seen, and rendered literally.
+                    # Internal spaces stay part of the name.
+                    if not placeholder.strip():
+                        raise PlanError(
+                            f"interpolate step {step.name!r} template "
+                            f"placeholder {{{placeholder}}} must be a "
+                            f"non-empty, non-whitespace name"
+                        )
+                    if placeholder != placeholder.strip():
+                        raise PlanError(
+                            f"interpolate step {step.name!r} template "
+                            f"placeholder {{{placeholder}}} must not have "
+                            f"surrounding whitespace"
+                        )
                 undeclared = placeholders - set(step.inputs)
                 if undeclared:
                     raise PlanError(
                         f"template placeholders not in inputs: {sorted(undeclared)}"
                     )
-                bound.add(step.name)
+                unused = set(step.inputs) - placeholders
+                if unused:
+                    # The mirror case: a declared input that never
+                    # appears in the template has its data silently
+                    # dropped while its tags still join the output.
+                    raise PlanError(
+                        f"interpolate step {step.name!r} inputs not used "
+                        f"in template: {sorted(unused)}"
+                    )
+                bind(step.name)
             elif isinstance(step, AskStep):
+                if not isinstance(step.prompt, str) or not step.prompt.strip():
+                    raise PlanError(
+                        f"ask step {step.name!r} prompt must be a non-empty, "
+                        f"non-whitespace string, got {step.prompt!r}"
+                    )
+                seen_inputs = set()
+                dup_inputs = set()
                 for name in step.inputs:
-                    need(name)
-                bound.add(step.name)
+                    if name in seen_inputs:
+                        dup_inputs.add(name)
+                    seen_inputs.add(name)
+                if dup_inputs:
+                    raise PlanError(
+                        f"ask step {step.name!r} has duplicate "
+                        f"input(s): {sorted(dup_inputs)}"
+                    )
+                for name in step.inputs:
+                    need_ref(name, f"ask {step.name} input")
+                bind(step.name)
             elif isinstance(step, BranchStep):
+                # Matching is exact, so a whitespace-only or padded
+                # predicate can never match PREDICATES; reject it naming
+                # the whitespace problem instead of reporting unknown.
+                if not isinstance(step.predicate, str) or not step.predicate.strip():
+                    raise PlanError(
+                        f"predicate must be a non-empty, non-whitespace "
+                        f"string, got {step.predicate!r}"
+                    )
+                if step.predicate != step.predicate.strip():
+                    raise PlanError(
+                        f"predicate {step.predicate!r} must not have "
+                        f"surrounding whitespace"
+                    )
                 if step.predicate not in PREDICATES:
                     raise PlanError(f"unknown predicate: {step.predicate}")
+                check_binding_name(step.name)
                 need(step.name)
+                if step.predicate == "is_empty" and step.arg is not None:
+                    raise PlanError(
+                        f"branch on {step.name!r} (is_empty) must not have "
+                        f"an argument"
+                    )
+                if step.predicate == "matches_regex" and step.arg == "":
+                    # An empty regex matches every value, so the branch
+                    # always fires: a planner bug, not a branch that
+                    # can ever discriminate. Non-empty patterns that can
+                    # match empty text (a*) stay valid.
+                    raise PlanError(
+                        f"branch on {step.name!r} (matches_regex) arg "
+                        f"must be a non-empty regex"
+                    )
                 if step.predicate == "matches_regex":
                     try:
                         re.compile(step.arg)
@@ -205,6 +401,22 @@ def validate_plan(plan: list, tools: dict) -> None:
                     not isinstance(step.arg, int) or isinstance(step.arg, bool)
                 ):
                     raise PlanError("count_gt requires an int argument")
+                if step.predicate == "count_gt" and step.arg < 0:
+                    # len(data) > -1 is true for every value, including
+                    # empty ones: a negative threshold is a planner bug,
+                    # not a branch that can ever discriminate.
+                    raise PlanError(
+                        f"branch on {step.name!r} (count_gt) arg must be "
+                        f"non-negative, got {step.arg}"
+                    )
+                if not step.then_steps and not step.else_steps:
+                    # A branch that can do nothing on either path is a
+                    # planner bug. One empty arm stays valid: a
+                    # one-sided conditional is legitimate.
+                    raise PlanError(
+                        f"branch on {step.name!r} ({step.predicate}) has "
+                        f"empty then and else arms"
+                    )
                 # Arms are scoped: a name bound in one arm is not visible
                 # in the other, and only names bound in BOTH arms (or
                 # before the branch) are visible after it. Otherwise the

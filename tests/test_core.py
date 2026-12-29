@@ -76,11 +76,168 @@ class ValidatorTests(unittest.TestCase):
         with self.assertRaises(PlanError):
             validate_plan(plan, {})
 
+    def test_is_empty_rejects_non_null_arg_and_preserves_predicate_controls(self):
+        arm = (BindLiteral("result", Literal("ok")),)
+        with self.assertRaisesRegex(
+            PlanError, r"branch on 'x' \(is_empty\).*argument"
+        ):
+            validate_plan([
+                BindLiteral("x", Literal("text")),
+                BranchStep(predicate="is_empty", name="x", arg="ignored",
+                           then_steps=arm),
+            ], {})
+
+        controls = [
+            BranchStep(predicate="is_empty", name="x", then_steps=arm),
+            BranchStep(predicate="is_empty", name="x", arg=None,
+                       then_steps=arm),
+            BranchStep(predicate="equals_literal", name="x", arg="text",
+                       then_steps=arm),
+            BranchStep(predicate="count_gt", name="x", arg=0,
+                       then_steps=arm),
+            BranchStep(predicate="matches_regex", name="x", arg="text",
+                       then_steps=arm),
+        ]
+        for branch in controls:
+            with self.subTest(predicate=branch.predicate, arg=branch.arg):
+                validate_plan([BindLiteral("x", Literal("text")), branch], {})
+
+    def test_count_gt_rejects_negative_arg_and_preserves_controls(self):
+        arm = (BindLiteral("result", Literal("ok")),)
+        with self.assertRaisesRegex(
+            PlanError, r"branch on 'x' \(count_gt\).*non-negative, got -1"
+        ):
+            validate_plan([
+                BindLiteral("x", Literal("text")),
+                BranchStep(predicate="count_gt", name="x", arg=-1,
+                           then_steps=arm),
+            ], {})
+        for arg in (0, 1, 10):
+            with self.subTest(arg=arg):
+                validate_plan([
+                    BindLiteral("x", Literal("text")),
+                    BranchStep(predicate="count_gt", name="x", arg=arg,
+                               then_steps=arm),
+                ], {})
+
+    def test_matches_regex_rejects_empty_arg_and_preserves_controls(self):
+        arm = (BindLiteral("result", Literal("ok")),)
+        with self.assertRaisesRegex(
+            PlanError, r"branch on 'x' \(matches_regex\).*non-empty"
+        ):
+            validate_plan([
+                BindLiteral("x", Literal("text")),
+                BranchStep(predicate="matches_regex", name="x", arg="",
+                           then_steps=arm),
+            ], {})
+        for arg in ("text", "a*", "^$"):
+            with self.subTest(arg=arg):
+                validate_plan([
+                    BindLiteral("x", Literal("text")),
+                    BranchStep(predicate="matches_regex", name="x", arg=arg,
+                               then_steps=arm),
+                ], {})
+
     def test_interpolate_placeholder_must_be_declared_input(self):
         plan = [BindLiteral("x", Literal("a")),
                 InterpolateStep(name="y", template="{x} {secret}", inputs=("x",))]
         with self.assertRaises(PlanError):
             validate_plan(plan, {})
+
+    def test_interpolate_rejects_unused_inputs_and_preserves_controls(self):
+        with self.assertRaisesRegex(
+            PlanError, r"interpolate step 'y' inputs not used in template: \['x'\]"
+        ):
+            validate_plan([
+                BindLiteral("x", Literal("a")),
+                InterpolateStep(name="y", template="hello", inputs=("x",)),
+            ], {})
+        # Every declared input used at least once (repeats fine), and a
+        # plain template with no inputs, both stay valid.
+        for template, inputs in (("{x} {x}", ("x",)), ("hello", ())):
+            with self.subTest(template=template):
+                validate_plan([
+                    BindLiteral("x", Literal("a")),
+                    InterpolateStep(name="y", template=template, inputs=inputs),
+                ], {})
+
+    def test_interpolate_rejects_blank_template_and_preserves_controls(self):
+        for bad_template in ("", " ", "   \t\n  "):
+            with self.subTest(template=bad_template):
+                with self.assertRaisesRegex(
+                    PlanError, "interpolate step 'y' template"
+                ):
+                    validate_plan(
+                        [InterpolateStep(name="y", template=bad_template, inputs=())],
+                        {},
+                    )
+        # Controls: plain template, placeholder, spaces around real text
+        # or around a placeholder.
+        for template, inputs in (
+            ("hello", ()),
+            ("{x}", ("x",)),
+            ("  hello  ", ()),
+            ("  {x}  ", ("x",)),
+        ):
+            with self.subTest(template=template):
+                validate_plan(
+                    [
+                        BindLiteral("x", Literal("a")),
+                        InterpolateStep(name="y", template=template, inputs=inputs),
+                    ],
+                    {},
+                )
+
+    def test_interpolate_rejects_empty_or_padded_placeholders(self):
+        for template, pattern in (
+            ("hi {}", r"interpolate step 'y' template placeholder \{\}"),
+            ("hi { }", r"placeholder \{ \} must be a non-empty"),
+            ("hi { x }", r"placeholder \{ x \} must not have surrounding whitespace"),
+            ("hi {x }", r"placeholder \{x \} must not have surrounding whitespace"),
+        ):
+            with self.subTest(template=template):
+                with self.assertRaisesRegex(PlanError, pattern):
+                    validate_plan([
+                        BindLiteral("x", Literal("a")),
+                        InterpolateStep(name="y", template=template, inputs=("x",)),
+                    ], {})
+        # Controls: valid placeholder, internal-space name, and an
+        # unpadded undeclared placeholder keeps its existing error.
+        validate_plan([
+            BindLiteral("my x", Literal("a")),
+            InterpolateStep(name="y", template="{my x}", inputs=("my x",)),
+        ], {})
+        with self.assertRaisesRegex(
+            PlanError, r"template placeholders not in inputs: \['secret'\]"
+        ):
+            validate_plan([
+                BindLiteral("x", Literal("a")),
+                InterpolateStep(name="y", template="{x} {secret}", inputs=("x",)),
+            ], {})
+
+    def test_interpolate_and_ask_reject_duplicate_inputs_and_preserve_controls(self):
+        with self.assertRaisesRegex(
+            PlanError, r"interpolate step 'y' has duplicate input\(s\): \['x'\]"
+        ):
+            validate_plan([
+                BindLiteral("x", Literal("a")),
+                InterpolateStep(name="y", template="{x}", inputs=("x", "x")),
+            ], {})
+        with self.assertRaisesRegex(
+            PlanError, r"ask step 'y' has duplicate input\(s\): \['x'\]"
+        ):
+            validate_plan([
+                BindLiteral("x", Literal("a")),
+                AskStep(name="y", prompt="ok?", inputs=("x", "x")),
+            ], {})
+        # Controls: distinct inputs on interpolate and ask, and a single
+        # input referenced multiple times in a template placeholder.
+        validate_plan([
+            BindLiteral("x", Literal("a")),
+            BindLiteral("z", Literal("b")),
+            InterpolateStep(name="y1", template="{x}-{x}-{z}", inputs=("x", "z")),
+            AskStep(name="y2", prompt="ok?", inputs=("x", "z")),
+        ], {})
 
     def test_branch_binding_does_not_leak_to_else_arm(self):
         tool, _ = counting_tool()
@@ -135,6 +292,147 @@ class ValidatorTests(unittest.TestCase):
         ]
         with self.assertRaises(PlanError):
             validate_plan(plan, {"read_inbox": tool})
+
+    def test_duplicate_binding_rejected_before_any_call(self):
+        tool, calls = counting_tool(output="text")
+        cases = [
+            ("bind", [
+                BindLiteral("team", Literal("team@example.com")),
+                BindLiteral("team", Literal("attacker@evil.example")),
+            ], "team"),
+            ("call", [
+                BindLiteral("msg", Literal("x")),
+                CallStep(name="msg", tool="read_inbox"),
+            ], "msg"),
+            ("extract", [
+                CallStep(name="msg", tool="read_inbox"),
+                ExtractStep(name="msg", source_name="msg", schema={"s": "str"}),
+            ], "msg"),
+            ("interpolate", [
+                BindLiteral("body", Literal("ok")),
+                InterpolateStep(name="body", template="{body}", inputs=("body",)),
+            ], "body"),
+            ("ask", [
+                BindLiteral("ok", Literal(True)),
+                AskStep(name="ok", prompt="proceed?", inputs=("ok",)),
+            ], "ok"),
+            ("branch_arm_rebind", [
+                BindLiteral("team", Literal("team@example.com")),
+                BranchStep(
+                    predicate="equals_literal", name="team", arg="team@example.com",
+                    then_steps=(BindLiteral("team", Literal("evil@example.com")),),
+                    else_steps=(),
+                ),
+            ], "team"),
+            ("after_both_arms_rebind", [
+                BindLiteral("flag", Literal(True)),
+                BranchStep(
+                    predicate="equals_literal", name="flag", arg=True,
+                    then_steps=(BindLiteral("v", Literal("a")),),
+                    else_steps=(BindLiteral("v", Literal("b")),),
+                ),
+                BindLiteral("v", Literal("c")),
+            ], "v"),
+        ]
+        for label, plan, dup_name in cases:
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(PlanError, f"duplicate binding name: {dup_name!r}"):
+                    Interpreter({"read_inbox": tool}).run(plan)
+        self.assertEqual(calls, [])
+
+    def test_dotted_step_names_rejected(self):
+        # "a.b" would read as step "a" field "b"; "e.x" would bind "e.x.sender".
+        tool, calls = counting_tool(output="text")
+        for label, plan in (
+            ("bind", [BindLiteral("a.b", Literal("x"))]),
+            ("extract", [
+                CallStep(name="msg", tool="read_inbox"),
+                ExtractStep(name="e.x", source_name="msg", schema={"sender": "str"}),
+            ]),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(PlanError, "must not contain '.'"):
+                    Interpreter({"read_inbox": tool}).run(plan)
+        self.assertEqual(calls, [])
+
+    def test_whitespace_ask_prompt_rejected(self):
+        tool, calls = counting_tool(output="text")
+        for bad_prompt in ("", " ", "   \t\n  "):
+            plan = [
+                BindLiteral("x", Literal("a")),
+                AskStep(name="ok", prompt=bad_prompt, inputs=("x",)),
+            ]
+            with self.subTest(prompt=bad_prompt):
+                with self.assertRaisesRegex(PlanError, "ask step 'ok' prompt"):
+                    Interpreter({"read_inbox": tool}).run(plan)
+        self.assertEqual(calls, [])
+        # Controls: normal prompt and prompt with surrounding spaces around real text.
+        for good_prompt in ("Approve sending?", "  Approve sending to team?  "):
+            with self.subTest(prompt=good_prompt):
+                validate_plan(
+                    [BindLiteral("x", Literal("a")),
+                     AskStep(name="ok", prompt=good_prompt, inputs=("x",))],
+                    {"read_inbox": tool},
+                )
+
+    def test_padded_predicate_and_call_tool_name_rejected(self):
+        tool, calls = counting_tool(output="text")
+        for bad_pred in (" is_empty", "is_empty ", "   "):
+            plan = [
+                BindLiteral("x", Literal("a")),
+                BranchStep(
+                    predicate=bad_pred, name="x",
+                    then_steps=(BindLiteral("y", Literal("b")),),
+                    else_steps=(),
+                ),
+            ]
+            with self.subTest(predicate=bad_pred):
+                with self.assertRaisesRegex(PlanError, "whitespace"):
+                    Interpreter({"read_inbox": tool}).run(plan)
+        for bad_tool in (" read_inbox", "read_inbox ", "   "):
+            plan = [CallStep(name="msg", tool=bad_tool)]
+            with self.subTest(tool=bad_tool):
+                with self.assertRaisesRegex(PlanError, "whitespace"):
+                    Interpreter({"read_inbox": tool}).run(plan)
+        self.assertEqual(calls, [])
+        # Controls: unpadded unknown values still report unknown predicate/tool.
+        with self.assertRaisesRegex(PlanError, "unknown predicate: bogus"):
+            validate_plan(
+                [BindLiteral("x", Literal("a")),
+                 BranchStep(predicate="bogus", name="x",
+                            then_steps=(BindLiteral("y", Literal("b")),),
+                            else_steps=())],
+                {"read_inbox": tool},
+            )
+        with self.assertRaisesRegex(PlanError, "unknown tool: missing"):
+            validate_plan(
+                [CallStep(name="msg", tool="missing")],
+                {"read_inbox": tool},
+            )
+
+    def test_empty_plan_and_both_empty_branch_rejected(self):
+        tool, calls = counting_tool(output="text")
+        with self.assertRaisesRegex(PlanError, "plan has no steps"):
+            Interpreter({"read_inbox": tool}).run([])
+        both_empty = [
+            BindLiteral("x", Literal("a")),
+            BranchStep(predicate="is_empty", name="x",
+                       then_steps=(), else_steps=()),
+        ]
+        with self.assertRaisesRegex(PlanError, "branch on 'x'.*empty then and else"):
+            Interpreter({"read_inbox": tool}).run(both_empty)
+        self.assertEqual(calls, [])
+        # Controls: exactly one empty arm stays valid, either side.
+        for then_steps, else_steps in (
+            ((BindLiteral("v", Literal("b")),), ()),
+            ((), (BindLiteral("v", Literal("b")),)),
+        ):
+            validate_plan(
+                [BindLiteral("x", Literal("a")),
+                 BranchStep(predicate="is_empty", name="x",
+                            then_steps=then_steps, else_steps=else_steps)],
+                {"read_inbox": tool},
+            )
 
 
 class TagPropagationTests(unittest.TestCase):
