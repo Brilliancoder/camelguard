@@ -105,6 +105,37 @@ def _as_tuple(value, field_name: str) -> tuple:
     raise PolicyConfigError(f"{field_name} must be a string or list of strings")
 
 
+def _reject_padded_entries(field_name: str, values: tuple, rule_id: str) -> None:
+    """Reject entries with surrounding whitespace.
+
+    Matching is exact set intersection, so " send " can never match: a
+    block rule written that way is silently dead. Reject instead of
+    trimming, since the author's intent is unclear.
+    """
+    for value in values:
+        if value != value.strip():
+            raise PolicyConfigError(
+                f"rule {rule_id}: {field_name} entry {value!r} must not "
+                "have surrounding whitespace"
+            )
+
+
+def _reject_duplicate_entries(field_name: str, values: tuple, rule_id: str) -> None:
+    """Reject repeated entries in a when list.
+
+    Matching is exact, so a repeated entry adds nothing; it usually means
+    a copy-paste edit where the second entry was meant to be something
+    else, and the rule silently covers less than the author thinks.
+    """
+    seen = set()
+    for value in values:
+        if value in seen:
+            raise PolicyConfigError(
+                f"rule {rule_id}: {field_name} contains duplicate entry {value!r}"
+            )
+        seen.add(value)
+
+
 def _parse_rule(raw, index: int) -> Rule:
     if not isinstance(raw, dict):
         raise PolicyConfigError(f"rule {index}: must be a table")
@@ -112,8 +143,14 @@ def _parse_rule(raw, index: int) -> Rule:
     if unknown:
         raise PolicyConfigError(f"rule {index}: unknown keys {sorted(unknown)}")
     rule_id = raw.get("id")
-    if not isinstance(rule_id, str) or not rule_id:
-        raise PolicyConfigError(f"rule {index}: id must be a non-empty string")
+    if not isinstance(rule_id, str) or not rule_id.strip():
+        raise PolicyConfigError(
+            f"rule {index}: id must be a non-empty, non-whitespace string"
+        )
+    if rule_id != rule_id.strip():
+        raise PolicyConfigError(
+            f"rule {index}: id {rule_id!r} must not have surrounding whitespace"
+        )
     decision = raw.get("decision")
     if decision not in DECISIONS:
         raise PolicyConfigError(
@@ -134,12 +171,33 @@ def _parse_rule(raw, index: int) -> Rule:
     conf = when.get("confidentiality", "")
     if conf and conf not in CONF_ORDER:
         raise PolicyConfigError(f"rule {rule_id}: bad confidentiality {conf!r}")
+    # A present-but-empty or whitespace-only value is a constraint matching
+    # nothing ("", " ") or everything ([]); omit the field to mean "any".
+    tool_classes = ()
+    if "tool_class" in when:
+        tool_classes = _as_tuple(when["tool_class"], "tool_class")
+        if not tool_classes or any(not v.strip() for v in tool_classes):
+            raise PolicyConfigError(
+                f"rule {rule_id}: tool_class must not be empty "
+                "or contain an empty or whitespace-only string"
+            )
+        _reject_padded_entries("tool_class", tool_classes, rule_id)
+        _reject_duplicate_entries("tool_class", tool_classes, rule_id)
+    args = ()
+    if "arg" in when:
+        args = _as_tuple(when["arg"], "arg")
+        if not args or any(not v.strip() for v in args):
+            raise PolicyConfigError(
+                f"rule {rule_id}: arg must not be empty "
+                "or contain an empty or whitespace-only string"
+            )
+        _reject_padded_entries("arg", args, rule_id)
+        _reject_duplicate_entries("arg", args, rule_id)
     return Rule(
         id=rule_id,
         decision=decision,
-        tool_classes=_as_tuple(when["tool_class"], "tool_class")
-        if "tool_class" in when else (),
-        args=_as_tuple(when["arg"], "arg") if "arg" in when else (),
+        tool_classes=tool_classes,
+        args=args,
         trust=trust,
         confidentiality=conf,
     )

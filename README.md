@@ -105,12 +105,27 @@ Any OpenAI-compatible endpoint works, including a local server via
 
 ```bash
 python -m camelguard demo
+python -m camelguard demo --json
+python -m camelguard demo --approve            # approve at the ask step
 python -m camelguard check-policy policy.toml   # .json also accepted
 python -m camelguard check-policy policy.toml --json
 python -m camelguard validate-plan plan.json --tools tools.json
 planner ... | python -m camelguard validate-plan - --tools tools.json
 cat policy.toml | python -m camelguard check-policy - --format toml
 ```
+
+`demo --json` prints one JSON object instead of the text transcript:
+`{"simulated": true, "scenarios": [...], "poisoned_sent": false,
+"poisoned_sends": []}`. Each scenario (`benign`, `poisoned`) carries
+its own `simulated` label, `status`, `sends`, `sent`, and `trace`, so
+a script can check the poisoned run sent nothing without scraping
+`sends: []` out of the transcript. Without `--json`, the demo output
+is unchanged.
+
+`demo --approve` stands in for the user at the ask step: the
+poisoned run's send then goes through (`poisoned_sent` is `true` in
+`--json`), showing what an approved dispatch looks like instead of
+the default declined path.
 
 Runnable examples ship in [`examples/`](examples/): a plan that
 exercises every step type (bind/call/extract/branch/interpolate/ask),
@@ -128,7 +143,81 @@ calls; the plan is never executed. It prints the step count
 (branch arms included) and the tools the plan calls. `tools.json`
 may be a list of names, a list of MCP-style `{"name": ...}` objects,
 `{"tools": [...]}` wrapping either, or an object mapping tool name
-to schema. `--json` prints `{"valid": true, "steps": N, "tools":
+to schema. A repeated tool name in a list form is rejected
+(exit 2) rather than silently deduped, since which schema or
+handler would win is ambiguous; duplicate JSON object keys in
+either input (the name-to-schema tools map, a plan step, or any
+nested object) are likewise rejected with exit 2, naming the
+duplicated key, instead of keeping only the last value. A
+whitespace-only or whitespace-padded binding name (bind, call,
+extract, interpolate, ask, or a branch reference) is rejected the
+same way, naming the name: matching is exact, so a padded name
+only works if every reference repeats the padding, and one
+unpadded reference would otherwise fail as a confusing unbound
+name. An empty, whitespace-only, or whitespace-padded extract
+schema field name is rejected the same way, since field names
+become `<step>.<field>` bindings, and so is an empty or padded
+call argument name, which the tool handler matches exactly and
+would otherwise only fail (or be ignored) at execution time.
+Whitespace-only or whitespace-padded branch predicates and call
+tool names are likewise rejected naming the value and the
+whitespace problem instead of reporting an unknown predicate or
+tool (unpadded unknown names keep their existing `unknown
+predicate` / `unknown tool` errors).
+References are checked the same way: an empty, whitespace-only,
+or whitespace-padded reference (a call argument `ref`, an extract
+`source`, or an interpolate/ask input) is rejected with exit 2
+naming the reference and the whitespace, since no binding can
+have that name; an unpadded name that is simply not bound still
+reports `unbound name`.
+Internal spaces stay part of the name. Rebinding a name that is
+already bound in the visible scope (on bind, call, extract,
+interpolate, or ask steps) is rejected with exit 2 naming the
+duplicate; a branch whose two arms each bind the same new name
+still validates per the both-arms rule. An `ask` step whose prompt
+is empty or whitespace-only is likewise rejected with exit 2 naming the step
+and prompt, so a human approver is never shown a blank prompt (normal
+prompts, including spaces around real text, stay valid). An `is_empty`
+branch rejects a non-null `arg`, since that predicate never reads an
+argument, and a `count_gt` branch rejects a negative `arg`, since
+`len(data) > -1` fires for every value including empty ones (`arg: 0`
+and positive thresholds stay valid), and a `matches_regex` branch
+rejects an empty `arg`, since an empty regex matches every value
+(non-empty patterns that can match empty text, like `a*`, stay
+valid). An interpolate step whose declared `inputs` include a name
+that never appears as a `{placeholder}` in the template is rejected
+with exit 2 naming the step and the unused input, since that input's
+data would be silently dropped while its tags still join the output
+(every declared input used at least once, repeats fine, and a plain
+template with no inputs stay valid). An interpolate or ask step whose
+declared `inputs` contain duplicate names is also rejected with exit 2
+naming the step and duplicated input(s) (distinct inputs and repeated
+template placeholders stay valid). An interpolate step whose
+template is empty or whitespace-only is likewise rejected with
+exit 2 naming the step and template, since it binds a blank string
+and carries no data from any input (plain templates, placeholders,
+and spaces around real text or a placeholder stay valid; bind a
+blank literal directly if one is really wanted). An interpolate
+template placeholder that is empty (`{}`), whitespace-only, or
+whitespace-padded (`{ q }`) is likewise rejected with exit 2 naming
+the step and placeholder, since no binding can have that name and
+an empty placeholder would otherwise render literally (an unpadded
+placeholder that is not declared still reports `template
+placeholders not in inputs`, and internal spaces stay part of the
+name). A stray or unbalanced `{` or `}` outside a well-formed
+`{name}` placeholder (such as `hi {q`, `hi q}`, `hi {{q}}`, or
+`hi {q}}`) is rejected with exit 2 naming the step and brace error.
+An extract schema field name containing `.` is rejected with exit 2
+naming the step and field, because `<step>.<field>` would collide with
+nested binding references. A step or binding name containing `.` is
+rejected the same way, because `a.b` would read as step `a` field `b`.
+A step or binding name, or an extract schema field name, containing
+`{` or `}` is also rejected with exit 2 naming the offending name,
+because `{name}` placeholders allow no braces inside the name, so
+such a binding could never be referenced from a template (ordinary
+names, `step.field` references, and templates using them stay
+valid).
+`--json` prints `{"valid": true, "steps": N, "tools":
 [...]}` on success and `{"valid": false, "error": "<message>"}` on
 stdout for an invalid plan or tool set (same for `check-policy`:
 invalid or weakening policy), so a CI step piping input in can
@@ -143,7 +232,15 @@ tools for `validate-plan`, the config for `check-policy`, where
 planner output pipes straight into validation with no temp file.
 
 `check-policy` validates a policy config and prints the effective
-rules (the four defaults plus your config rules). A config `allow`
+rules (the four defaults plus your config rules). Duplicate JSON
+object keys in a policy config (top level or nested, file or stdin)
+are rejected with exit 2 naming the duplicated key, so a repeated
+`rule` key cannot silently drop a block rule; TOML already rejects
+duplicates natively. An empty `tool_class`/`arg` list or an
+empty or whitespace-only string entry is rejected the same way (exit 2 naming the rule
+and field): an empty list means "any tool"/"any arg" — omit the
+field for that — and an empty or whitespace-only entry can never match, so both
+are config errors, not rules. A config `allow`
 rule that overlaps a default block/ask rule is rejected as a
 weakening attempt rather than silently ignored. Exit codes: `0`
 valid, `1` an input file unreadable, `2` invalid or weakening
@@ -156,7 +253,7 @@ also provides a `camelguard` console script with the same commands.
 python -m unittest discover -s tests
 ```
 
-101 deterministic tests, no live LLM: validator rejections, tag
+161 deterministic tests, no live LLM: validator rejections, tag
 propagation, each policy rule with a paired safe control, extract
 schema failure, undeclared-tool defaults, planner JSON round-trip
 and rejection cases, TOML policy config (allow rules cannot weaken
@@ -167,8 +264,8 @@ poisoned/benign inbox pair end to end, and `_meta.ifc` label interop
 blocked across the process boundary), the model adapter
 (fake transport: plan round-trip, garbage rejected before any tool
 call, extractor failure blocks downstream), and the CLI
-(check-policy and validate-plan valid/invalid/missing-file exit
-codes).
+(demo text and `--json` output, check-policy and validate-plan
+valid/invalid/missing-file exit codes).
 
 ## Status
 

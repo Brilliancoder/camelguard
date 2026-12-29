@@ -113,6 +113,173 @@ class PolicyConfigTests(unittest.TestCase):
             with self.assertRaises(PolicyConfigError):
                 load_policy_dict(bad)
 
+    def test_empty_tool_class_and_arg_rejected(self):
+        for field in ("tool_class", "arg"):
+            for value in ([], [""], ["send", ""], ""):
+                bad = {"rule": [{"id": "a", "decision": "block",
+                                 "when": {field: value}}]}
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(
+                        PolicyConfigError, f"rule a: {field} must not be empty"
+                    ):
+                        load_policy_dict(bad)
+        if sys.version_info >= (3, 11):
+            with self.assertRaisesRegex(
+                PolicyConfigError, "rule a: tool_class must not be empty"
+            ):
+                load_policy_toml(
+                    '[[rule]]\nid="a"\ndecision="block"\n[rule.when]\ntool_class=[]\n'
+                )
+        # Valid forms load unchanged: string, non-empty list, omitted.
+        policy = load_policy_dict({"rule": [{
+            "id": "a", "decision": "block",
+            "when": {"tool_class": "send", "arg": ["recipient"]}}]})
+        rule = policy.rules[-1]
+        self.assertEqual(rule.tool_classes, ("send",))
+        self.assertEqual(rule.args, ("recipient",))
+        policy = load_policy_dict({"rule": [{
+            "id": "a", "decision": "block", "when": {"trust": "untrusted"}}]})
+        self.assertEqual(policy.rules[-1].tool_classes, ())
+
+    def test_whitespace_only_tool_class_and_arg_rejected(self):
+        for field in ("tool_class", "arg"):
+            for value in ([" "], ["\t\n"], ["send", " "], " ", "\t"):
+                bad = {"rule": [{"id": "a", "decision": "block",
+                                 "when": {field: value}}]}
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(
+                        PolicyConfigError, f"rule a: {field} must not be empty"
+                    ):
+                        load_policy_dict(bad)
+        if sys.version_info >= (3, 11):
+            with self.assertRaisesRegex(
+                PolicyConfigError, "rule a: arg must not be empty"
+            ):
+                load_policy_toml(
+                    '[[rule]]\nid="a"\ndecision="block"\n[rule.when]\narg=[" "]\n'
+                )
+        # Valid control: non-empty strings load unchanged and are not rewritten.
+        policy = load_policy_dict({"rule": [{
+            "id": "a", "decision": "block",
+            "when": {"tool_class": ["send", "export"], "arg": "recipient"}}]})
+        rule = policy.rules[-1]
+        self.assertEqual(rule.tool_classes, ("send", "export"))
+        self.assertEqual(rule.args, ("recipient",))
+
+
+    def test_padded_tool_class_and_arg_rejected(self):
+        # Matching is exact, so " send " can never match: reject instead
+        # of silently trimming or keeping a dead rule.
+        for field in ("tool_class", "arg"):
+            for value in ([" send "], ["send", "export "], " send "):
+                bad = {"rule": [{"id": "a", "decision": "block",
+                                 "when": {field: value}}]}
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(
+                        PolicyConfigError,
+                        f"rule a: {field} entry .* surrounding whitespace",
+                    ):
+                        load_policy_dict(bad)
+        if sys.version_info >= (3, 11):
+            with self.assertRaisesRegex(
+                PolicyConfigError, "rule a: tool_class entry .* surrounding whitespace"
+            ):
+                load_policy_toml(
+                    '[[rule]]\nid="a"\ndecision="block"\n[rule.when]\ntool_class=[" send "]\n'
+                )
+        # Valid control: unpadded entries load unchanged.
+        policy = load_policy_dict({"rule": [{
+            "id": "a", "decision": "block",
+            "when": {"tool_class": ["send"], "arg": "recipient"}}]})
+        rule = policy.rules[-1]
+        self.assertEqual(rule.tool_classes, ("send",))
+        self.assertEqual(rule.args, ("recipient",))
+
+    def test_whitespace_and_padded_rule_id_rejected(self):
+        for bad_id in (" ", "\t", " \n "):
+            bad = {"rule": [{"id": bad_id, "decision": "block",
+                             "when": {"tool_class": "send"}}]}
+            with self.subTest(bad_id=bad_id):
+                with self.assertRaisesRegex(
+                    PolicyConfigError,
+                    r"rule 0: id must be a non-empty, non-whitespace string",
+                ):
+                    load_policy_dict(bad)
+        for padded_id in (" x ", "x ", " x", "\tx"):
+            bad = {"rule": [{"id": padded_id, "decision": "block",
+                             "when": {"tool_class": "send"}}]}
+            with self.subTest(padded_id=padded_id):
+                with self.assertRaisesRegex(
+                    PolicyConfigError,
+                    r"rule 0: id .* must not have surrounding whitespace",
+                ):
+                    load_policy_dict(bad)
+        if sys.version_info >= (3, 11):
+            with self.assertRaisesRegex(
+                PolicyConfigError,
+                r"rule 0: id must be a non-empty, non-whitespace string",
+            ):
+                load_policy_toml(
+                    '[[rule]]\nid=" "\ndecision="block"\n[rule.when]\ntool_class="send"\n'
+                )
+            with self.assertRaisesRegex(
+                PolicyConfigError,
+                r"rule 0: id ' x ' must not have surrounding whitespace",
+            ):
+                load_policy_toml(
+                    '[[rule]]\nid=" x "\ndecision="block"\n[rule.when]\ntool_class="send"\n'
+                )
+        # Valid control: internal spaces, hyphens, and underscores load unchanged.
+        policy = load_policy_dict({"rule": [
+            {"id": "my rule", "decision": "block", "when": {"tool_class": "send"}},
+            {"id": "no-external-send", "decision": "block", "when": {"tool_class": "send"}},
+            {"id": "custom_rule_1", "decision": "block", "when": {"tool_class": "send"}},
+        ]})
+        self.assertEqual(
+            [r.id for r in policy.rules[-3:]],
+            ["my rule", "no-external-send", "custom_rule_1"],
+        )
+        # Duplicate-id and default-collision checks remain intact.
+        with self.assertRaisesRegex(PolicyConfigError, "duplicate rule id: my rule"):
+            load_policy_dict({"rule": [
+                {"id": "my rule", "decision": "block", "when": {"tool_class": "send"}},
+                {"id": "my rule", "decision": "ask", "when": {"tool_class": "send"}},
+            ]})
+        with self.assertRaisesRegex(
+            PolicyConfigError, "duplicate rule id: no-secret-exfiltration"
+        ):
+            load_policy_dict({"rule": [
+                {"id": "no-secret-exfiltration", "decision": "block",
+                 "when": {"tool_class": "send"}},
+            ]})
+
+
+    def test_duplicate_tool_class_and_arg_rejected(self):
+        for field in ("tool_class", "arg"):
+            for value in (["send", "send"], ["to", "to", "cc"]):
+                bad = {"rule": [{"id": "a", "decision": "block",
+                                 "when": {field: value}}]}
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(
+                        PolicyConfigError,
+                        f"rule a: {field} contains duplicate entry",
+                    ):
+                        load_policy_dict(bad)
+        if sys.version_info >= (3, 11):
+            with self.assertRaisesRegex(
+                PolicyConfigError, "rule a: arg contains duplicate entry"
+            ):
+                load_policy_toml(
+                    '[[rule]]\nid="a"\ndecision="block"\n[rule.when]\narg=["to", "to"]\n'
+                )
+        # Controls: distinct entries, the single-string form, and the same
+        # value in two different rules all load unchanged.
+        policy = load_policy_dict({"rule": [
+            {"id": "a", "decision": "block", "when": {"tool_class": ["send", "exec"], "arg": "to"}},
+            {"id": "b", "decision": "ask", "when": {"tool_class": "send"}}]})
+        self.assertEqual(policy.rules[-2].tool_classes, ("send", "exec"))
+        self.assertEqual(policy.rules[-1].tool_classes, ("send",))
+
 
 class McpTests(unittest.TestCase):
     def client(self, log):
